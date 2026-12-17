@@ -1,4 +1,5 @@
 import threading
+from unittest.mock import Mock
 
 import pytest
 
@@ -6,6 +7,7 @@ tk = pytest.importorskip("tkinter")
 
 from core.config import read_json
 from ui.app import App
+from ui.quick_chat import QuickChatDialog
 from conftest import FakeDialog
 
 
@@ -122,3 +124,89 @@ def test_show_request_from_worker_is_handled_by_tk_thread(make_app, mocker):
     app.process_ui_events()
     show.assert_called_once()
     assert threads == [current_thread]
+
+
+class InlineThread:
+    """Run worker threads synchronously so assertions need no sleeps."""
+
+    def __init__(self, target=None, args=(), kwargs=None, daemon=None):
+        self._target = target
+        self._args = args
+        self._kwargs = kwargs or {}
+
+    def start(self):
+        self._target(*self._args, **self._kwargs)
+
+
+def open_panel(make_app, mocker):
+    mocker.patch.object(QuickChatDialog, "set_hotkey")
+    app = make_app(config={"QuickChatEnabled": True, "QuickChatNoteNotAsk": True})
+    mocker.patch("ui.quick_chat.is_running", return_value=4321)
+    release = mocker.patch("ui.quick_chat.keyboard.on_release_key", side_effect=lambda *_: Mock())
+    click = mocker.patch("ui.quick_chat.mouse.on_button", return_value=Mock())
+    mocker.patch("ui.quick_chat.mouse.unhook")
+    app.quick_chat_dialog.toggle_window()
+    app.root.update()
+    return app, app.quick_chat_dialog, release, click
+
+
+def test_panel_numbers_messages_and_binds_digits(make_app, mocker):
+    app, dialog, release, click = open_panel(make_app, mocker)
+
+    assert dialog.chat_messages[0] == "Hello!"
+    assert dialog.chat_listbox.get(0) == "1. Hello!"
+    keys = [call.args[0] for call in release.call_args_list]
+    assert keys == ["1", "2", "3", "4", "5", "6", "7", "8", "9", "esc"]
+    click.assert_called_once()
+    assert dialog.winfo_viewable()
+
+
+def test_number_key_sends_matching_message(make_app, mocker):
+    app, dialog, release, click = open_panel(make_app, mocker)
+    send = mocker.patch("ui.quick_chat.send_text_to_lol_chat")
+    mocker.patch("ui.quick_chat.threading.Thread", InlineThread)
+
+    # 第 2 个数字键对应的回调
+    handler = release.call_args_list[1].args[1]
+    handler(Mock())
+    app.process_ui_events()
+
+    send.assert_called_once()
+    assert send.call_args.args[0] == "/all press d to see your latency"
+    assert not dialog.winfo_viewable()
+    assert dialog.panel_hooks == []
+
+
+def test_hiding_panel_releases_panel_shortcuts(make_app, mocker):
+    app, dialog, release, click = open_panel(make_app, mocker)
+    removers = [call.return_value for call in release.call_args_list]
+
+    dialog.toggle_window()
+
+    for remover in removers:
+        remover.assert_called_once()
+    assert dialog.panel_hooks == []
+    assert not dialog.winfo_viewable()
+
+
+def test_click_outside_panel_hides_it(make_app, mocker):
+    app, dialog, release, click = open_panel(make_app, mocker)
+    mocker.patch("ui.quick_chat.mouse.get_position", return_value=(-100, -100))
+
+    # 触发注册的全局鼠标点击回调
+    click.call_args.args[0](Mock())
+    app.process_ui_events()
+
+    assert not dialog.winfo_viewable()
+    assert dialog.panel_hooks == []
+
+
+def test_click_inside_panel_keeps_it_open(make_app, mocker):
+    app, dialog, release, click = open_panel(make_app, mocker)
+    inside = (dialog.winfo_rootx() + 5, dialog.winfo_rooty() + 5)
+    mocker.patch("ui.quick_chat.mouse.get_position", return_value=inside)
+
+    click.call_args.args[0](Mock())
+    app.process_ui_events()
+
+    assert dialog.winfo_viewable()

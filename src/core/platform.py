@@ -1,7 +1,9 @@
 import ctypes
 import locale
+import os
 import re
 import subprocess
+import sys
 import time
 import webbrowser
 from ctypes import wintypes
@@ -98,6 +100,23 @@ def instance_event(name: str = r"Local\LOLauncher.Show"):
         yield show_requested
     finally:
         kernel.CloseHandle(handle)
+
+
+def is_elevated() -> bool:
+    """Return whether this process already runs with administrator privileges."""
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+def relaunch_as_admin() -> bool:
+    """Restart the current command elevated. Returns False when UAC is declined."""
+    shell32 = ctypes.windll.shell32
+    shell32.ShellExecuteW.restype = ctypes.c_void_p
+    if getattr(sys, "frozen", False):
+        parameters = subprocess.list2cmdline(sys.argv[1:])
+    else:
+        parameters = subprocess.list2cmdline(sys.argv)
+    result = shell32.ShellExecuteW(None, "runas", sys.executable, parameters, os.getcwd(), 1)
+    return result is not None and result > 32
 
 
 def send_text(text: str, keyboard_module) -> None:

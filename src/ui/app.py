@@ -184,6 +184,7 @@ class App:
             self.quick_chat_dialog.set_hotkey(self.shortcut_var.get())
         else:
             self.update_status("一键喊话已禁用")
+            self.quick_chat_dialog.hide_window()
             self.quick_chat_dialog.disable_hotkey()
 
     def update_quick_chat_controls(self) -> None:

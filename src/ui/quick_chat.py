@@ -3,11 +3,16 @@ import threading
 import tkinter as tk
 
 import keyboard
+import mouse
 
 from assets import get_asset
 from core.platform import is_running
 from core.quick_chat import create_quick_chat_file, read_quick_chat_file, send_text_to_lol_chat
 from ui.utils import reset_list_box_colors
+
+# 面板显示期间按下这些数字键即可发送对应序号的喊话；Esc 或点击面板外部关闭面板。
+NUMBER_SHORTCUTS = ("1", "2", "3", "4", "5", "6", "7", "8", "9")
+CLOSE_SHORTCUT = "esc"
 
 
 class QuickChatDialog(tk.Toplevel):
@@ -19,6 +24,9 @@ class QuickChatDialog(tk.Toplevel):
         self.lol_pid = None
         self.lock = threading.Lock()
         self.drag_origin = None
+        self.grave_pressed = False
+        self.panel_hooks = []
+        self.chat_messages = []
 
         # UI setup
         self.default_bg = "#264C47"
@@ -103,23 +111,77 @@ class QuickChatDialog(tk.Toplevel):
         reset_list_box_colors(list_box, self.default_bg, self.default_fg)
 
     def on_chat_text_selected(self, event):
-        widget = event.widget
-        selection = widget.curselection()
+        selection = event.widget.curselection()
         if not selection:
             return
-        self.withdraw()
+        self.send_chat(selection[0])
+
+    def send_chat(self, index: int) -> None:
+        if not self.winfo_viewable() or not 0 <= index < len(self.chat_messages):
+            return
+        selected_chat = self.chat_messages[index]
+        self.hide_window()
         if not self.lol_pid:
             return
-        selected_chat = widget.get(selection[0])
 
         thread = threading.Thread(target=send_text_to_lol_chat, args=(selected_chat, self.lock, self.lol_pid), daemon=True)
         thread.start()
+
+    def enable_panel_shortcuts(self) -> None:
+        """面板显示期间：数字键直接发送、Esc 或点击面板外部关闭。"""
+        if self.panel_hooks:
+            return
+
+        def send(index):
+            def handler(_event):
+                self.app.post_to_ui(lambda: self.send_chat(index))
+            return handler
+
+        for index, shortcut in enumerate(NUMBER_SHORTCUTS):
+            self.panel_hooks.append(keyboard.on_release_key(shortcut, send(index)))
+        self.panel_hooks.append(
+            keyboard.on_release_key(CLOSE_SHORTCUT, lambda _event: self.app.post_to_ui(self.hide_window))
+        )
+        click_hook = mouse.on_button(self.on_global_click, buttons=(mouse.LEFT,), types=(mouse.DOWN,))
+        self.panel_hooks.append(lambda: mouse.unhook(click_hook))
+
+    def disable_panel_shortcuts(self) -> None:
+        for remove in self.panel_hooks:
+            remove()
+        self.panel_hooks.clear()
+
+    def on_global_click(self, _event=None) -> None:
+        # 鼠标钩子运行在监听线程，位置必须在切回 UI 线程前取好。
+        position = mouse.get_position()
+        self.app.post_to_ui(lambda: self.hide_if_clicked_outside(*position))
+
+    def hide_if_clicked_outside(self, x: int, y: int) -> None:
+        if not self.winfo_viewable():
+            return
+        left, top = self.winfo_rootx(), self.winfo_rooty()
+        if not (left <= x <= left + self.winfo_width() and top <= y <= top + self.winfo_height()):
+            self.hide_window()
+
+    def hide_window(self) -> None:
+        self.disable_panel_shortcuts()
+        self.withdraw()
 
     def disable_hotkey(self):
         if self.hotkey is not None:
             self.hotkey()  # Both keyboard registration APIs return a removal callback.
             self.hotkey = None
             self.shortcut = None
+        self.grave_pressed = False
+
+    def on_grave_key(self, event):
+        # 只在“按下”时切换一次，忽略按住不放产生的自动重复，松开 ` 面板保持显示。
+        if event.event_type != keyboard.KEY_DOWN:
+            self.grave_pressed = False
+            return
+        if self.grave_pressed:
+            return
+        self.grave_pressed = True
+        self.app.post_to_ui(self.toggle_window)
 
     def set_hotkey(self, shortcut):
         if not shortcut or shortcut == self.shortcut:
@@ -131,7 +193,7 @@ class QuickChatDialog(tk.Toplevel):
 
         if shortcut in ("`", "~", "～", "·"):
             # Windows scan code for the key below Esc, independent of Shift and IME.
-            self.hotkey = keyboard.on_release_key(0x29, toggle)
+            self.hotkey = keyboard.hook_key(0x29, self.on_grave_key)
         else:
             self.hotkey = keyboard.add_hotkey(shortcut, toggle)
         self.shortcut = shortcut
@@ -140,7 +202,7 @@ class QuickChatDialog(tk.Toplevel):
         if not self.app.quick_chat_enabled:
             return
         if self.winfo_viewable():
-            self.withdraw()
+            self.hide_window()
             return
         self.lol_pid = is_running(self.app.config.get("Process Name", "League of Legends.exe"))
         if not self.lol_pid:
@@ -155,13 +217,18 @@ class QuickChatDialog(tk.Toplevel):
         self.refresh_chat_list()
         self.deiconify()
         self.lift()
+        self.enable_panel_shortcuts()
 
     def refresh_chat_list(self):
         path = self.app.quick_chat_filename
         if not os.path.exists(path):
             create_quick_chat_file(self.app.config_filename)
+        self.chat_messages = read_quick_chat_file(path)
         self.chat_listbox.delete(0, tk.END)
-        self.chat_listbox.insert(tk.END, *read_quick_chat_file(path))
+        for index, message in enumerate(self.chat_messages, start=1):
+            # 前 9 条带上数字前缀，和面板显示期间可用的数字键一一对应。
+            prefix = f"{index}. " if index <= len(NUMBER_SHORTCUTS) else "   "
+            self.chat_listbox.insert(tk.END, f"{prefix}{message}")
 
     def do_move(self, event):
         if self.drag_origin is not None:
@@ -175,4 +242,4 @@ class QuickChatDialog(tk.Toplevel):
         self.drag_origin = None
 
     def on_window_minimizing(self):
-        self.withdraw()
+        self.hide_window()
