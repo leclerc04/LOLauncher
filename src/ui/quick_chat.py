@@ -117,7 +117,7 @@ class QuickChatDialog(tk.Toplevel):
 
     def disable_hotkey(self):
         if self.hotkey is not None:
-            keyboard.remove_hotkey(self.hotkey)
+            self.hotkey()  # Both keyboard registration APIs return a removal callback.
             self.hotkey = None
             self.shortcut = None
 
@@ -125,7 +125,15 @@ class QuickChatDialog(tk.Toplevel):
         if not shortcut or shortcut == self.shortcut:
             return
         self.disable_hotkey()
-        self.hotkey = keyboard.add_hotkey(shortcut, lambda: self.app.post_to_ui(self.toggle_window))
+
+        def toggle(*_):
+            self.app.post_to_ui(self.toggle_window)
+
+        if shortcut in ("`", "~", "～", "·"):
+            # Windows scan code for the key below Esc, independent of Shift and IME.
+            self.hotkey = keyboard.on_release_key(0x29, toggle)
+        else:
+            self.hotkey = keyboard.add_hotkey(shortcut, toggle)
         self.shortcut = shortcut
 
     def toggle_window(self):
